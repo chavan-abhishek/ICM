@@ -261,3 +261,67 @@ body {
 .cursor-grab     { cursor: grab; }
 .cursor-grabbing { cursor: grabbing; }
 .cursor-eraser   { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='8' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E") 12 12, auto; }
+
+/* ================================================================
+   Light Theme
+   ================================================================ */
+
+[data-theme="light"] {
+  --bg-primary: #f5f5fa;
+  --bg-secondary: #ffffff;
+  --bg-tertiary: #e8e8f0;
+  --bg-glass: rgba(255, 255, 255, 0.75);
+  --bg-glass-hover: rgba(255, 255, 255, 0.9);
+  --border-glass: rgba(0, 0, 0, 0.08);
+  --border-glass-hover: rgba(0, 0, 0, 0.15);
+  --text-primary: #1a1a2e;
+  --text-secondary: #555568;
+  --text-muted: #8888a0;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.08);
+  --shadow-md: 0 4px 20px rgba(0, 0, 0, 0.1);
+  --shadow-lg: 0 8px 40px rgba(0, 0, 0, 0.12);
+  --shadow-glow: 0 0 30px rgba(108, 99, 255, 0.1);
+}
+
+[data-theme="light"] .cursor-eraser {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='8' fill='none' stroke='%231a1a2e' stroke-width='2'/%3E%3C/svg%3E") 12 12, auto;
+}
+
+/* Smooth theme transition */
+body, .glass, .btn-icon, .input {
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
+}
+
+/* ================================================================
+   Mobile Responsive
+   ================================================================ */
+
+@media (max-width: 768px) {
+  /* Toolbar moves to bottom on mobile */
+  .toolbar-wrapper {
+    position: fixed !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    top: auto !important;
+    transform: none !important;
+    flex-direction: row !important;
+    justify-content: center;
+    padding: 8px;
+    gap: 6px;
+    overflow-x: auto;
+    z-index: 100;
+  }
+
+  .toolbar-wrapper .glass {
+    flex-direction: row !important;
+    padding: 6px !important;
+  }
+
+  .toolbar-wrapper .glass .btn-icon {
+    width: 34px !important;
+    height: 34px !important;
+    font-size: 0.9rem !important;
+  }
+}
+

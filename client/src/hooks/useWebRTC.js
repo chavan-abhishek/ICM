@@ -3,17 +3,30 @@ import { getSocket } from './useSocket';
 
 export function useWebRTC(roomId) {
   const [localStream, setLocalStream] = useState(null);
+  const [screenStream, setScreenStream] = useState(null);
   const [remoteStreams, setRemoteStreams] = useState(new Map());
   const [isCamOn, setIsCamOn] = useState(true);
   const [isMicOn, setIsMicOn] = useState(true);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [screenSharerId, setScreenSharerId] = useState(null); // who is sharing screen
   const peersRef = useRef(new Map());
   const localStreamRef = useRef(null);
+  const screenStreamRef = useRef(null);
   const socket = getSocket();
 
   const createPeer = useCallback(
     (targetId, initiator) => {
-      // If we already have a connection to this peer, return it
-      if (peersRef.current.has(targetId)) return peersRef.current.get(targetId);
+      const existingPc = peersRef.current.get(targetId);
+      if (existingPc && existingPc.connectionState !== 'closed' && existingPc.connectionState !== 'failed') {
+        return existingPc;
+      }
+
+      if (existingPc) {
+        existingPc.close();
+        peersRef.current.delete(targetId);
+      }
+
+      console.log(`[WebRTC] Creating ${initiator ? 'INITIATOR' : 'RESPONDER'} peer for ${targetId}`);
 
       const config = {
         iceServers: [
@@ -24,14 +37,17 @@ export function useWebRTC(roomId) {
 
       const pc = new RTCPeerConnection(config);
 
-      // Add local tracks
       if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((track) => {
+        const tracks = localStreamRef.current.getTracks();
+        console.log(`[WebRTC] Adding ${tracks.length} local tracks:`,
+          tracks.map(t => `${t.kind}(enabled=${t.enabled})`).join(', '));
+        tracks.forEach((track) => {
           pc.addTrack(track, localStreamRef.current);
         });
+      } else {
+        console.warn('[WebRTC] No local stream when creating peer!');
       }
 
-      // Handle ICE candidates
       pc.onicecandidate = (e) => {
         if (e.candidate) {
           socket.emit('webrtc-ice-candidate', {
@@ -41,26 +57,30 @@ export function useWebRTC(roomId) {
         }
       };
 
-      // Handle remote tracks
       pc.ontrack = (e) => {
-        const [stream] = e.streams;
-        if (stream) {
+        console.log(`[WebRTC] Received ${e.track.kind} track from ${targetId}, streams: ${e.streams.length}`);
+        if (e.streams && e.streams[0]) {
+          const remoteStream = e.streams[0];
           setRemoteStreams((prev) => {
             const next = new Map(prev);
-            next.set(targetId, stream);
+            next.set(targetId, remoteStream);
             return next;
           });
         }
       };
 
       pc.oniceconnectionstatechange = () => {
-        console.log(`ICE state with ${targetId}: ${pc.iceConnectionState}`);
-        if (
-          pc.iceConnectionState === 'disconnected' ||
-          pc.iceConnectionState === 'failed'
-        ) {
+        console.log(`[WebRTC] ICE state with ${targetId}: ${pc.iceConnectionState}`);
+        if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
           removePeer(targetId);
         }
+        if (pc.iceConnectionState === 'connected') {
+          console.log(`[WebRTC] ✅ Connected to ${targetId}!`);
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        console.log(`[WebRTC] Connection state with ${targetId}: ${pc.connectionState}`);
       };
 
       peersRef.current.set(targetId, pc);
@@ -69,12 +89,13 @@ export function useWebRTC(roomId) {
         pc.createOffer()
           .then((offer) => pc.setLocalDescription(offer))
           .then(() => {
+            console.log(`[WebRTC] Sent offer to ${targetId}`);
             socket.emit('webrtc-offer', {
               target: targetId,
               offer: pc.localDescription,
             });
           })
-          .catch(console.error);
+          .catch((err) => console.error('[WebRTC] Offer error:', err));
       }
 
       return pc;
@@ -93,6 +114,8 @@ export function useWebRTC(roomId) {
       next.delete(targetId);
       return next;
     });
+    // If this peer was sharing screen, clear it
+    setScreenSharerId((prev) => (prev === targetId ? null : prev));
   }, []);
 
   const startVideo = useCallback(async () => {
@@ -103,14 +126,10 @@ export function useWebRTC(roomId) {
       });
       localStreamRef.current = stream;
       setLocalStream(stream);
-
-      // Tell everyone in the room that our video is ready
-      // so they can initiate WebRTC connections with us
       socket.emit('video-ready', { roomId });
-
       return stream;
     } catch (err) {
-      console.error('Failed to get media:', err);
+      console.error('[WebRTC] Failed to get media:', err);
       return null;
     }
   }, [socket, roomId]);
@@ -121,10 +140,16 @@ export function useWebRTC(roomId) {
       localStreamRef.current = null;
       setLocalStream(null);
     }
-    // Close all peers
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+      setScreenStream(null);
+    }
     peersRef.current.forEach((pc) => pc.close());
     peersRef.current.clear();
     setRemoteStreams(new Map());
+    setIsScreenSharing(false);
+    setScreenSharerId(null);
   }, []);
 
   const toggleCam = useCallback(() => {
@@ -147,20 +172,70 @@ export function useWebRTC(roomId) {
     }
   }, []);
 
+  // ─── Screen Sharing ───────────────────────────────────────
+  const startScreenShare = useCallback(async () => {
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      screenStreamRef.current = displayStream;
+      setScreenStream(displayStream);
+      const screenTrack = displayStream.getVideoTracks()[0];
+
+      // Replace video track in all peer connections
+      peersRef.current.forEach((pc) => {
+        const senders = pc.getSenders();
+        const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+        if (videoSender) videoSender.replaceTrack(screenTrack);
+      });
+
+      setIsScreenSharing(true);
+      setScreenSharerId('self');
+
+      // Notify others that we are screen sharing
+      socket.emit('screen-share-started', { roomId });
+
+      screenTrack.onended = () => {
+        stopScreenShare();
+      };
+    } catch (err) {
+      console.error('[WebRTC] Screen share error:', err);
+    }
+  }, [socket, roomId]);
+
+  const stopScreenShare = useCallback(() => {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+      setScreenStream(null);
+    }
+
+    // Restore camera track
+    if (localStreamRef.current) {
+      const camTrack = localStreamRef.current.getVideoTracks()[0];
+      if (camTrack) {
+        peersRef.current.forEach((pc) => {
+          const senders = pc.getSenders();
+          const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+          if (videoSender) videoSender.replaceTrack(camTrack);
+        });
+      }
+    }
+
+    setIsScreenSharing(false);
+    setScreenSharerId(null);
+
+    // Notify others that screen sharing stopped
+    socket.emit('screen-share-stopped', { roomId });
+  }, [socket, roomId]);
+
   // Listen for WebRTC signaling events
   useEffect(() => {
     const handleVideoReady = ({ socketId }) => {
-      // Another user started their video — if we have our video on,
-      // initiate a peer connection to them (we become the initiator)
-      console.log(`Peer ${socketId} is video-ready`);
       if (localStreamRef.current) {
-        console.log(`Creating peer connection to ${socketId} (we are initiator)`);
         createPeer(socketId, true);
       }
     };
 
     const handleOffer = async ({ sender, offer }) => {
-      console.log(`Received offer from ${sender}`);
       const pc = createPeer(sender, false);
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
@@ -171,18 +246,17 @@ export function useWebRTC(roomId) {
           answer: pc.localDescription,
         });
       } catch (err) {
-        console.error('Error handling offer:', err);
+        console.error('[WebRTC] Error handling offer:', err);
       }
     };
 
     const handleAnswer = async ({ sender, answer }) => {
-      console.log(`Received answer from ${sender}`);
       const pc = peersRef.current.get(sender);
       if (pc) {
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(answer));
         } catch (err) {
-          console.error('Error handling answer:', err);
+          console.error('[WebRTC] Error handling answer:', err);
         }
       }
     };
@@ -193,7 +267,7 @@ export function useWebRTC(roomId) {
         try {
           await pc.addIceCandidate(new RTCIceCandidate(candidate));
         } catch (err) {
-          console.error('Error adding ICE candidate:', err);
+          console.error('[WebRTC] Error adding ICE candidate:', err);
         }
       }
     };
@@ -202,11 +276,24 @@ export function useWebRTC(roomId) {
       removePeer(socketId);
     };
 
+    // Screen share events from other users
+    const handleScreenShareStarted = ({ socketId }) => {
+      console.log(`[WebRTC] Peer ${socketId} started screen sharing`);
+      setScreenSharerId(socketId);
+    };
+
+    const handleScreenShareStopped = ({ socketId }) => {
+      console.log(`[WebRTC] Peer ${socketId} stopped screen sharing`);
+      setScreenSharerId((prev) => (prev === socketId ? null : prev));
+    };
+
     socket.on('video-ready', handleVideoReady);
     socket.on('webrtc-offer', handleOffer);
     socket.on('webrtc-answer', handleAnswer);
     socket.on('webrtc-ice-candidate', handleIce);
     socket.on('user-left', handleUserLeft);
+    socket.on('screen-share-started', handleScreenShareStarted);
+    socket.on('screen-share-stopped', handleScreenShareStopped);
 
     return () => {
       socket.off('video-ready', handleVideoReady);
@@ -214,10 +301,11 @@ export function useWebRTC(roomId) {
       socket.off('webrtc-answer', handleAnswer);
       socket.off('webrtc-ice-candidate', handleIce);
       socket.off('user-left', handleUserLeft);
+      socket.off('screen-share-started', handleScreenShareStarted);
+      socket.off('screen-share-stopped', handleScreenShareStopped);
     };
   }, [socket, createPeer, removePeer]);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       stopVideo();
@@ -226,12 +314,17 @@ export function useWebRTC(roomId) {
 
   return {
     localStream,
+    screenStream,
     remoteStreams,
     isCamOn,
     isMicOn,
+    isScreenSharing,
+    screenSharerId,
     startVideo,
     stopVideo,
     toggleCam,
     toggleMic,
+    startScreenShare,
+    stopScreenShare,
   };
 }

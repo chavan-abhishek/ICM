@@ -107,6 +107,11 @@ module.exports = function canvasHandler(io, socket) {
         socket.to(roomId).emit('canvas-cleared');
     });
 
+    // Chat message
+    socket.on('chat-message', ({ roomId, message }) => {
+        socket.to(roomId).emit('chat-message', message);
+    });
+
     // Save canvas to DB periodically or on disconnect
     const saveRoom = async (roomId) => {
         const room = activeRooms.get(roomId);

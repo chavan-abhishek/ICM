@@ -31,4 +31,19 @@ module.exports = function signalingHandler(io, socket) {
       candidate,
     });
   });
+
+  // Screen share events
+  socket.on('screen-share-started', ({ roomId }) => {
+    console.log(`${socket.username || socket.id} started screen sharing in room ${roomId}`);
+    socket.to(roomId).emit('screen-share-started', {
+      socketId: socket.id,
+    });
+  });
+
+  socket.on('screen-share-stopped', ({ roomId }) => {
+    console.log(`${socket.username || socket.id} stopped screen sharing in room ${roomId}`);
+    socket.to(roomId).emit('screen-share-stopped', {
+      socketId: socket.id,
+    });
+  });
 };
