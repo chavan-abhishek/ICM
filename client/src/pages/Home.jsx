@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 
 export default function Home() {
     const [joinId, setJoinId] = useState('');
@@ -124,7 +124,7 @@ export default function Home() {
                     </div>
                 </div>
 
-                {/* Features */}
+                {/* Features + Login link */}
                 <div style={styles.features}>
                     <div style={styles.feature}>
                         <span style={styles.featureIcon}>🎨</span>
@@ -139,6 +139,10 @@ export default function Home() {
                         <span>Video Calling</span>
                     </div>
                 </div>
+
+                <Link to="/login" style={styles.loginLink}>
+                    Have an account? <strong>Sign in</strong> to save your rooms →
+                </Link>
             </div>
         </div>
     );
@@ -304,6 +308,12 @@ const styles = {
     },
     featureIcon: {
         fontSize: '1.1rem',
+    },
+    loginLink: {
+        fontSize: '0.82rem',
+        color: 'var(--text-muted)',
+        textDecoration: 'none',
+        transition: 'color 0.2s ease',
     },
     spinner: {
         width: 18,

@@ -1,0 +1,49 @@
+
+services:
+  # ─── MongoDB ──────────────────────────────────────────
+  mongo:
+    image: mongo:7
+    container_name: icm-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - icm-network
+
+  # ─── Backend (Express + Socket.IO) ───────────────────
+  server:
+    build: ./server
+    container_name: icm-server
+    restart: unless-stopped
+    depends_on:
+      - mongo
+    environment:
+      - PORT=5001
+      - MONGO_URI=mongodb://mongo:27017/icm
+      - CLIENT_URL=http://localhost
+      - JWT_SECRET=icm-secret-key-2026
+    ports:
+      - "5001:5001"
+    networks:
+      - icm-network
+
+  # ─── Frontend (Vite build → Nginx) ──────────────────
+  client:
+    build: ./client
+    container_name: icm-client
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "80:80"
+    networks:
+      - icm-network
+
+volumes:
+  mongo_data:
+
+networks:
+  icm-network:
+    driver: bridge

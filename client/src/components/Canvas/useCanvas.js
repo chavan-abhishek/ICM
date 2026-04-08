@@ -1,5 +1,5 @@
 import { useRef, useState, useCallback } from 'react';
-import { screenToCanvas, generateId, pointInRect, pointInEllipse, pointNearPath } from '../../utils/canvasUtils';
+import { screenToCanvas, generateId, pointInRect, pointInEllipse, pointNearPath, pointNearLine } from '../../utils/canvasUtils';
 import rough from 'roughjs';
 
 const TOOLS = {
@@ -26,6 +26,7 @@ export default function useCanvas({ onElementDraw, onElementErase }) {
   const [fillColor, setFillColor] = useState('transparent');
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const [selectedElementId, setSelectedElementId] = useState(null);
 
   const isDrawing = useRef(false);
   const currentElement = useRef(null);
@@ -33,6 +34,7 @@ export default function useCanvas({ onElementDraw, onElementErase }) {
   const lastPanOffset = useRef({ x: 0, y: 0 });
   const dragTarget = useRef(null);
   const dragOffset = useRef({ x: 0, y: 0 });
+  const dragStartPos = useRef(null);
 
   // ─── Undo / Redo ───────────────────────────────────────────
   const historyRef = useRef([]);
@@ -122,8 +124,24 @@ export default function useCanvas({ onElementDraw, onElementErase }) {
         return;
       }
 
-      // Sticky notes and select — check for drag
-      if (activeTool === TOOLS.SELECT || activeTool === TOOLS.STICKY) {
+      // Select tool — pick up any element
+      if (activeTool === TOOLS.SELECT) {
+        const hit = [...elements].reverse().find((el) => hitTest(el, pt.x, pt.y));
+        if (hit) {
+          dragTarget.current = hit;
+          const bounds = getElementBounds(hit);
+          dragOffset.current = { x: pt.x - bounds.x, y: pt.y - bounds.y };
+          dragStartPos.current = { x: bounds.x, y: bounds.y };
+          setSelectedElementId(hit.id);
+          return;
+        }
+        // Clicked on empty space — deselect
+        setSelectedElementId(null);
+        return;
+      }
+
+      // Sticky tool — check for drag on existing sticky
+      if (activeTool === TOOLS.STICKY) {
         const hit = [...elements].reverse().find((el) => hitTest(el, pt.x, pt.y));
         if (hit && hit.type === 'sticky') {
           dragTarget.current = hit;
@@ -219,14 +237,17 @@ export default function useCanvas({ onElementDraw, onElementErase }) {
         return { isPanning: true };
       }
 
-      // Dragging sticky note
+      // Dragging element (any type)
       if (dragTarget.current) {
         const pt = getCanvasPoint(clientX, clientY);
         const id = dragTarget.current.id;
+        const dx = (pt.x - dragOffset.current.x) - dragStartPos.current.x;
+        const dy = (pt.y - dragOffset.current.y) - dragStartPos.current.y;
         setElements((prev) => {
-          return prev.map((el) =>
-            el.id === id ? { ...el, x: pt.x - dragOffset.current.x, y: pt.y - dragOffset.current.y } : el
-          );
+          return prev.map((el) => {
+            if (el.id !== id) return el;
+            return moveElement(dragTarget.current, dx, dy);
+          });
         });
         return { x: pt.x, y: pt.y };
       }
@@ -277,6 +298,7 @@ export default function useCanvas({ onElementDraw, onElementErase }) {
         return prev;
       });
       dragTarget.current = null;
+      dragStartPos.current = null;
       return;
     }
 
@@ -369,9 +391,17 @@ export default function useCanvas({ onElementDraw, onElementErase }) {
         try { drawElement(ctx, rc, el); } catch (e) {}
       });
 
+      // Draw selection highlight
+      if (selectedElementId) {
+        const selEl = elements.find((el) => el.id === selectedElementId);
+        if (selEl) {
+          drawSelectionHighlight(ctx, selEl);
+        }
+      }
+
       ctx.restore();
     },
-    [elements, panOffset, zoom]
+    [elements, panOffset, zoom, selectedElementId]
   );
 
   return {
@@ -382,6 +412,7 @@ export default function useCanvas({ onElementDraw, onElementErase }) {
     fillColor,
     panOffset,
     zoom,
+    selectedElementId,
     setActiveTool,
     setStrokeColor,
     setStrokeWidth,
@@ -400,6 +431,7 @@ export default function useCanvas({ onElementDraw, onElementErase }) {
     undo,
     redo,
     exportCanvas,
+    setSelectedElementId,
   };
 }
 
@@ -575,22 +607,150 @@ function hitTest(el, px, py) {
   switch (el.type) {
     case 'pencil':
       return pointNearPath(px, py, el.points || [], threshold);
-    case 'rectangle':
-      return pointInRect(px, py, el.x, el.y, el.width || 0, el.height || 0);
+    case 'rectangle': {
+      const rx = Math.min(el.x, el.x + (el.width || 0));
+      const ry = Math.min(el.y, el.y + (el.height || 0));
+      const rw = Math.abs(el.width || 0);
+      const rh = Math.abs(el.height || 0);
+      return pointInRect(px, py, rx - threshold, ry - threshold, rw + threshold * 2, rh + threshold * 2);
+    }
     case 'ellipse': {
       const w = el.width || 0;
       const h = el.height || 0;
-      return pointInEllipse(px, py, el.x + w / 2, el.y + h / 2, Math.abs(w) / 2, Math.abs(h) / 2);
+      const rx = Math.abs(w) / 2 + threshold;
+      const ry2 = Math.abs(h) / 2 + threshold;
+      return pointInEllipse(px, py, el.x + w / 2, el.y + h / 2, rx, ry2);
     }
     case 'line':
-      return false;
-    case 'text':
-      return pointInRect(px, py, el.x, el.y - 20, 200, 30);
+      return pointNearLine(px, py, el.x, el.y, el.x2 || el.x, el.y2 || el.y, threshold);
+    case 'text': {
+      const fontSize = el.fontSize || 16;
+      const textLen = (el.text || '').length;
+      const estWidth = textLen * fontSize * 0.6;
+      return pointInRect(px, py, el.x - 4, el.y - fontSize, estWidth + 8, fontSize + 8);
+    }
     case 'sticky':
       return pointInRect(px, py, el.x, el.y, el.width || 200, el.height || 150);
     default:
       return false;
   }
+}
+
+// Get bounding box origin for any element
+function getElementBounds(el) {
+  switch (el.type) {
+    case 'pencil': {
+      if (!el.points || el.points.length === 0) return { x: 0, y: 0 };
+      const xs = el.points.map((p) => p.x);
+      const ys = el.points.map((p) => p.y);
+      return { x: Math.min(...xs), y: Math.min(...ys) };
+    }
+    case 'line':
+      return { x: el.x, y: el.y };
+    default:
+      return { x: el.x, y: el.y };
+  }
+}
+
+// Move an element by dx, dy (from its original position)
+function moveElement(original, dx, dy) {
+  const el = { ...original };
+  switch (el.type) {
+    case 'pencil':
+      el.points = (original.points || []).map((p) => ({ x: p.x + dx, y: p.y + dy }));
+      // Also update x/y anchor
+      el.x = original.x + dx;
+      el.y = original.y + dy;
+      break;
+    case 'line':
+      el.x = original.x + dx;
+      el.y = original.y + dy;
+      el.x2 = (original.x2 || original.x) + dx;
+      el.y2 = (original.y2 || original.y) + dy;
+      break;
+    default:
+      el.x = original.x + dx;
+      el.y = original.y + dy;
+      break;
+  }
+  return el;
+}
+
+// Draw blue selection box around selected element
+function drawSelectionHighlight(ctx, el) {
+  ctx.save();
+  ctx.strokeStyle = '#4a90ff';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([6, 4]);
+
+  const pad = 6;
+  let x, y, w, h;
+
+  switch (el.type) {
+    case 'pencil': {
+      if (!el.points || el.points.length === 0) break;
+      const xs = el.points.map((p) => p.x);
+      const ys = el.points.map((p) => p.y);
+      x = Math.min(...xs) - pad;
+      y = Math.min(...ys) - pad;
+      w = Math.max(...xs) - Math.min(...xs) + pad * 2;
+      h = Math.max(...ys) - Math.min(...ys) + pad * 2;
+      break;
+    }
+    case 'line': {
+      const x1 = Math.min(el.x, el.x2 || el.x);
+      const y1 = Math.min(el.y, el.y2 || el.y);
+      const x2 = Math.max(el.x, el.x2 || el.x);
+      const y2 = Math.max(el.y, el.y2 || el.y);
+      x = x1 - pad;
+      y = y1 - pad;
+      w = x2 - x1 + pad * 2;
+      h = y2 - y1 + pad * 2;
+      break;
+    }
+    case 'text': {
+      const fontSize = el.fontSize || 16;
+      const textLen = (el.text || '').length;
+      const estWidth = textLen * fontSize * 0.6;
+      x = el.x - pad;
+      y = el.y - fontSize - pad;
+      w = estWidth + pad * 2;
+      h = fontSize + pad * 2;
+      break;
+    }
+    case 'rectangle':
+    case 'ellipse': {
+      const rx = Math.min(el.x, el.x + (el.width || 0));
+      const ry = Math.min(el.y, el.y + (el.height || 0));
+      x = rx - pad;
+      y = ry - pad;
+      w = Math.abs(el.width || 0) + pad * 2;
+      h = Math.abs(el.height || 0) + pad * 2;
+      break;
+    }
+    case 'sticky': {
+      x = el.x - pad;
+      y = el.y - pad;
+      w = (el.width || 200) + pad * 2;
+      h = (el.height || 150) + pad * 2;
+      break;
+    }
+    default:
+      ctx.restore();
+      return;
+  }
+
+  ctx.strokeRect(x, y, w, h);
+
+  // Draw corner handles
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#4a90ff';
+  const hs = 5;
+  [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].forEach(([cx, cy]) => {
+    ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
+  });
+
+  ctx.restore();
 }
 
 function hashString(str) {

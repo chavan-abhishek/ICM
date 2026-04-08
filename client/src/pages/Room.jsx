@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { connectSocket, disconnectSocket, getSocket } from '../hooks/useSocket';
 import { useWebRTC } from '../hooks/useWebRTC';
+import { useAuth } from '../context/AuthContext';
 import InfiniteCanvas from '../components/Canvas/InfiniteCanvas';
 import VideoGrid from '../components/Video/VideoGrid';
 import ScreenShareOverlay from '../components/Video/ScreenShareOverlay';
@@ -12,14 +13,18 @@ import ChatPanel from '../components/Chat/ChatPanel';
 export default function Room() {
   const { roomId } = useParams();
   const [searchParams] = useSearchParams();
-  const username = searchParams.get('user') || 'Anonymous';
+  const { user, token } = useAuth();
+
+  // Use auth username if logged in, otherwise fall back to URL param
+  const username = user?.username || searchParams.get('user') || 'Anonymous';
 
   const [socket, setSocket] = useState(null);
   const [participants, setParticipants] = useState([]);
   const [isVideoActive, setIsVideoActive] = useState(false);
-  const [activeView, setActiveView] = useState('canvas'); // 'canvas' | 'screen-share'
+  const [activeView, setActiveView] = useState('canvas');
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const canvasRef = useRef(null);
 
   const {
     localStream,
@@ -53,7 +58,7 @@ export default function Room() {
     return () => disconnectSocket();
   }, [roomId, username]);
 
-  // Auto-switch to screen share view when someone starts sharing
+  // Auto-switch to screen share view
   useEffect(() => {
     if (screenSharerId && screenSharerId !== 'self') {
       setActiveView('screen-share');
@@ -62,6 +67,41 @@ export default function Room() {
       setActiveView('canvas');
     }
   }, [screenSharerId]);
+
+  // Save canvas thumbnail on unmount
+  useEffect(() => {
+    return () => {
+      saveThumbnail();
+    };
+  }, []);
+
+  const saveThumbnail = useCallback(() => {
+    try {
+      const canvas = document.querySelector('canvas');
+      if (!canvas) return;
+
+      // Create a smaller thumbnail
+      const thumbCanvas = document.createElement('canvas');
+      thumbCanvas.width = 400;
+      thumbCanvas.height = 300;
+      const ctx = thumbCanvas.getContext('2d');
+      ctx.drawImage(canvas, 0, 0, 400, 300);
+      const dataUrl = thumbCanvas.toDataURL('image/jpeg', 0.6);
+
+      // Send to server
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      // Use sendBeacon for reliability on page unload
+      const blob = new Blob(
+        [JSON.stringify({ thumbnail: dataUrl })],
+        { type: 'application/json' }
+      );
+      navigator.sendBeacon(`/api/rooms/${roomId}/thumbnail`, blob);
+    } catch (err) {
+      // Silent fail on thumbnail save
+    }
+  }, [roomId, token]);
 
   const handleStartVideo = useCallback(async () => {
     const stream = await startVideo();
@@ -83,14 +123,10 @@ export default function Room() {
     setActiveView('canvas');
   }, [stopScreenShare]);
 
-  // Determine the screen share stream to show
+  // Screen share stream
   const screenShareStream = (() => {
-    if (screenSharerId === 'self') {
-      return screenStream;
-    }
-    if (screenSharerId) {
-      return remoteStreams.get(screenSharerId) || null;
-    }
+    if (screenSharerId === 'self') return screenStream;
+    if (screenSharerId) return remoteStreams.get(screenSharerId) || null;
     return null;
   })();
 
@@ -111,7 +147,7 @@ export default function Room() {
         username={username}
       />
 
-      {/* Canvas is always rendered but hidden when screen share is active */}
+      {/* Canvas layer */}
       <div style={{ ...styles.canvasLayer, display: activeView === 'canvas' ? 'block' : 'none' }}>
         <InfiniteCanvas socket={socket} roomId={roomId} />
         <RemoteCursors socket={socket} panOffset={panOffset} zoom={zoom} />
@@ -128,7 +164,7 @@ export default function Room() {
         />
       )}
 
-      {/* View toggle pill when screen share is active */}
+      {/* View toggle pill */}
       {screenSharerId && (
         <div className="glass" style={styles.viewToggle}>
           <button
